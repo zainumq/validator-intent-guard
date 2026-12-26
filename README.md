@@ -8,6 +8,9 @@ machine-readable reasons and a receipt hash.
 It holds no keys, signs nothing, broadcasts nothing, and makes no network
 calls. Zero dependencies, Node.js >= 20.
 
+**Live demo:** https://zainumq.github.io/validator-intent-guard/demo/ —
+run the five scenarios in your browser, no install needed.
+
 ## The problem
 
 A validator's weight vector decides emissions, and the intent behind it can
