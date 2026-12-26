@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validator Intent Guard — Bittensor set_weights pre-flight check</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: #0d1117; color: #e6edf3; line-height: 1.55; }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 2rem; margin: 0 0 8px; }
+  .tagline { color: #9fb3c8; margin: 0 0 20px; font-size: 1.05rem; }
+  .problem { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 16px 20px; }
+  h2 { font-size: 1.15rem; margin: 32px 0 12px; }
+  .scenarios { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  button.scenario { text-align: left; background: #161b22; color: #e6edf3; border: 1px solid #30363d;
+    border-radius: 12px; padding: 14px 16px; cursor: pointer; font: inherit; }
+  button.scenario:hover, button.scenario:focus-visible { border-color: #58a6ff; }
+  button.scenario.active { border-color: #58a6ff; background: #1c2733; }
+  button.scenario strong { display: block; margin-bottom: 4px; }
+  button.scenario span { color: #9fb3c8; font-size: .92rem; }
+  #result { margin-top: 24px; border: 1px solid #30363d; border-radius: 12px; padding: 20px; background: #11161d; }
+  #verdict { font-size: 1.6rem; font-weight: 800; letter-spacing: .02em; }
+  #verdict.allow { color: #3fb950; } #verdict.human { color: #d29922; } #verdict.block { color: #f85149; }
+  #scenario-name { color: #9fb3c8; margin-bottom: 4px; }
+  ul#reasons { margin: 12px 0; padding-left: 20px; }
+  ul#reasons code { color: #79c0ff; }
+  .sev-block { color: #f85149; font-weight: 700; } .sev-human { color: #d29922; font-weight: 700; }
+  .sev-warn { color: #9fb3c8; font-weight: 700; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  td, th { border: 1px solid #30363d; padding: 6px 12px; text-align: left; font-size: .95rem; }
+  th { color: #9fb3c8; font-weight: 600; }
+  pre { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 14px;
+        overflow-x: auto; font-size: .85rem; }
+  textarea { width: 100%; min-height: 180px; background: #0d1117; color: #e6edf3;
+    border: 1px solid #30363d; border-radius: 8px; padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+  button.evaluate { margin-top: 10px; background: #1f6feb; color: #fff; border: 0; border-radius: 8px;
+    padding: 10px 20px; font: inherit; font-weight: 700; cursor: pointer; }
+  button.evaluate:hover { background: #388bfd; }
+  #error { display: none; margin-top: 12px; background: #2d1417; border: 1px solid #f85149;
+    color: #ffb4ae; border-radius: 8px; padding: 12px 16px; }
+  .disclosure { margin-top: 36px; color: #9fb3c8; font-size: .92rem;
+    border-top: 1px solid #30363d; padding-top: 16px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Validator Intent Guard</h1>
+  <p class="tagline">A read-only pre-flight check for Bittensor validator <code>set_weights</code> intents — decide before you sign, not after the weights land.</p>
+
+  <div class="problem">
+    <p style="margin:0">A validator's weight vector decides miner emissions, yet the intent behind it can be manipulated before it is ever executed: copied from another validator, concentrated on one miner, pointed at the validator's own hotkey, or dictated by the very party being scored. Dashboards report these patterns after the fact; this guard evaluates the proposed intent first and returns <strong>ALLOW</strong>, <strong>REQUIRE_HUMAN</strong>, or <strong>BLOCK</strong> with machine-readable reasons and a receipt hash.</p>
+  </div>
+
+  <h2>Try the five scenarios</h2>
+  <div class="scenarios" id="scenario-buttons"></div>
+
+  <section id="result" aria-live="polite">
+    <div id="scenario-name">Pick a scenario above, or evaluate your own intent below.</div>
+    <div id="verdict">—</div>
+    <ul id="reasons"></ul>
+    <div id="metrics"></div>
+    <h3 style="margin:16px 0 8px;font-size:1rem">Receipt</h3>
+    <pre id="receipt">{}</pre>
+  </section>
+
+  <h2>Evaluate your own intent</h2>
+  <p>Paste a JSON document shaped as <code>{ "policy": …, "intent": …, "context": … }</code> — the same format the CLI accepts (<code>node src/cli.js evaluate --input file.json</code>). Picking a scenario above loads its JSON here so you can edit it.</p>
+  <textarea id="custom-json" spellcheck="false" aria-label="Intent JSON"></textarea>
+  <div id="error" role="alert"></div>
+  <button class="evaluate" id="evaluate-custom" type="button">Evaluate intent</button>
+
+  <p class="disclosure"><strong>Read-only disclosure:</strong> this page runs entirely in your browser with sample data. It holds no keys, signs nothing, broadcasts nothing, and makes no network requests. Thresholds are policy inputs, not hard-coded constants. Built for the 2026 Bittensor Global Hackathon (Track 2: Tools), reusing the verdict pattern of the author's earlier AgentQuest Intent Guard; the Bittensor rule domain is new work for this hackathon.</p>
+</main>
+
+<script>
+"use strict";
+/* ===== Guard engine: copied from src/validator-intent-guard.js =====
+   Identical rules; the only change is the SHA-256 backend
+   (node:crypto in the library, WebCrypto here — same digest). */
+// Validator Intent Guard — read-only pre-flight check for Bittensor
+// validator set_weights intents. Zero dependencies, no keys, no signing,
+// no broadcast, no network. Deterministic rules only.
+//
+// Input shape: { policy, intent, context }
+//   policy:  { validatorHotkey, affiliatedHotkeys?: string[],
+//              maxConcentration?: number (default 0.9),
+//              copySimilarityThreshold?: number (default 0.98),
+//              suddenShiftThreshold?: number (default 0.5, L1 delta),
+//              newMinerLargeShare?: number (default 0.25),
+//              newMinerMaxAgeDays?: number (default 7) }
+//   intent:  { action: "set_weights", netuid, validatorHotkey,
+//              weights: [{ uid, hotkey, weight }],
+//              source?: "owner" | "system" | "external" | ...,
+//              nonce?, expiresAt? }
+//   context: { previousWeights?: [{ uid, hotkey, weight }],
+//              peerWeights?: [{ validatorHotkey?, weights: [...] }],
+//              minerHistory?: { [hotkey]: { ageDays?, hasHistory? } },
+//              seenNonces?: string[], now?: number (ms epoch) }
+//
+// Output: { verdict, intentHash, reasons: [{code, severity, message}],
+//           metrics, readOnly: true, signed: false, broadcast: false }
+
+
+const SECRET_KEYS = new Set([
+  "privatekey", "private_key", "seed", "seedphrase", "seed_phrase",
+  "mnemonic", "secretkey", "secret_key", "hotkey_secret", "coldkey_secret",
+]);
+const EXTERNAL_SOURCES = new Set([
+  "external", "web", "webpage", "message", "email", "tool_output",
+  "social", "miner", "untrusted",
+]);
+
+function isObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value).sort().map((k) => [k, canonical(value[k])]),
+  );
+}
+
+function canonicalJson(value) {
+  return JSON.stringify(canonical(value));
+}
+
+async function hashIntent(intent) {
+  const bytes = new TextEncoder().encode(canonicalJson(intent));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function findSecretKeys(value, path = "", found = []) {
+  if (Array.isArray(value)) {
+    value.forEach((item, i) => findSecretKeys(item, `${path}[${i}]`, found));
+    return found;
+  }
+  if (!isObject(value)) return found;
+  for (const [key, child] of Object.entries(value)) {
+    const normalized = key.toLowerCase().replace(/[^a-z_]/g, "");
+    const childPath = path ? `${path}.${key}` : key;
+    if (SECRET_KEYS.has(normalized)) found.push(childPath);
+    findSecretKeys(child, childPath, found);
+  }
+  return found;
+}
+
+class Findings {
+  constructor() { this.items = []; }
+  block(code, message) { this.items.push({ code, severity: "block", message }); }
+  human(code, message) { this.items.push({ code, severity: "human", message }); }
+  warn(code, message) { this.items.push({ code, severity: "warn", message }); }
+  verdict() {
+    if (this.items.some((i) => i.severity === "block")) return "BLOCK";
+    if (this.items.some((i) => i.severity === "human")) return "REQUIRE_HUMAN";
+    return "ALLOW";
+  }
+}
+
+// Normalize a weight list into a Map key -> share (0..1). Key is hotkey when
+// present, else `uid:<uid>`. Returns { shares, total, entries } or null when
+// the list is malformed.
+function normalizeWeights(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const raw = new Map();
+  const entries = [];
+  let total = 0;
+  for (const item of list) {
+    if (!isObject(item)) return null;
+    const w = item.weight;
+    if (typeof w !== "number" || !Number.isFinite(w) || w < 0) return null;
+    const key = typeof item.hotkey === "string" && item.hotkey
+      ? item.hotkey
+      : (item.uid !== undefined ? `uid:${item.uid}` : null);
+    if (!key) return null;
+    raw.set(key, (raw.get(key) ?? 0) + w);
+    total += w;
+    entries.push({ uid: item.uid ?? null, hotkey: item.hotkey ?? null, weight: w, key });
+  }
+  if (total <= 0) return null;
+  const shares = new Map([...raw.entries()].map(([k, v]) => [k, v / total]));
+  return { shares, total, entries };
+}
+
+function cosine(a, b) {
+  let dot = 0, na = 0, nb = 0;
+  const keys = new Set([...a.keys(), ...b.keys()]);
+  for (const k of keys) {
+    const x = a.get(k) ?? 0, y = b.get(k) ?? 0;
+    dot += x * y; na += x * x; nb += y * y;
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+function l1Delta(a, b) {
+  let sum = 0;
+  const keys = new Set([...a.keys(), ...b.keys()]);
+  for (const k of keys) sum += Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0));
+  return sum; // 0..2 for share vectors
+}
+
+const round = (n) => Math.round(n * 1e6) / 1e6;
+
+async function evaluateValidatorIntent(input) {
+  const findings = new Findings();
+  const metrics = {};
+
+  if (!isObject(input)) {
+    findings.block("MALFORMED_INPUT", "Input must be an object { policy, intent, context }.");
+    return await receipt(null, findings, metrics);
+  }
+  const policy = isObject(input.policy) ? input.policy : {};
+  const intent = isObject(input.intent) ? input.intent : null;
+  const context = isObject(input.context) ? input.context : {};
+
+  // Secret material must never ride along with an intent (SN44 lesson:
+  // the party being scored must not supply secrets or instructions).
+  const secrets = findSecretKeys(input);
+  if (secrets.length > 0) {
+    findings.block("SECRET_MATERIAL", `Secret material present at: ${secrets.join(", ")}. Refusing to evaluate.`);
+  }
+
+  if (!intent) {
+    findings.block("MALFORMED_INTENT", "intent is missing or not an object.");
+    return await receipt(null, findings, metrics);
+  }
+  if (intent.action !== "set_weights") {
+    findings.block("UNSUPPORTED_ACTION", `Only set_weights intents are evaluated, got: ${String(intent.action)}`);
+  }
+  if (intent.netuid === undefined || intent.netuid === null) {
+    findings.human("MISSING_NETUID", "intent.netuid is missing; a human must confirm the target subnet.");
+  }
+
+  const validatorHotkey = policy.validatorHotkey ?? intent.validatorHotkey ?? null;
+  if (policy.validatorHotkey && intent.validatorHotkey
+      && policy.validatorHotkey !== intent.validatorHotkey) {
+    findings.block("VALIDATOR_MISMATCH",
+      "intent.validatorHotkey does not match policy.validatorHotkey.");
+  }
+
+  const proposed = normalizeWeights(intent.weights);
+  if (!proposed) {
+    findings.block("MALFORMED_WEIGHTS",
+      "intent.weights must be a non-empty list of { uid|hotkey, weight >= 0 } with a positive total.");
+    return await receipt(intent, findings, metrics);
+  }
+  metrics.recipientCount = proposed.shares.size;
+  metrics.totalWeight = round(proposed.total);
+
+  // --- Concentration -------------------------------------------------------
+  const maxConcentration = policy.maxConcentration ?? 0.9;
+  let maxShare = 0, maxKey = null, hhi = 0;
+  for (const [key, share] of proposed.shares) {
+    hhi += share * share;
+    if (share > maxShare) { maxShare = share; maxKey = key; }
+  }
+  metrics.maxShare = round(maxShare);
+  metrics.maxShareRecipient = maxKey;
+  metrics.hhi = round(hhi);
+  if (maxShare >= maxConcentration) {
+    findings.block("WEIGHT_CONCENTRATION",
+      `One recipient (${maxKey}) receives ${(maxShare * 100).toFixed(1)}% of total weight, at or above the ${(maxConcentration * 100).toFixed(0)}% policy limit.`);
+  } else if (maxShare >= maxConcentration * 0.75) {
+    findings.warn("WEIGHT_CONCENTRATION_NEAR_LIMIT",
+      `Largest share is ${(maxShare * 100).toFixed(1)}% (${maxKey}), approaching the policy limit.`);
+  }
+
+  // --- Self-weighting ------------------------------------------------------
+  const affiliated = new Set([
+    ...(validatorHotkey ? [validatorHotkey] : []),
+    ...(Array.isArray(policy.affiliatedHotkeys) ? policy.affiliatedHotkeys : []),
+  ]);
+  for (const entry of proposed.entries) {
+    if (entry.hotkey && affiliated.has(entry.hotkey) && entry.weight > 0) {
+      findings.block("SELF_WEIGHTING",
+        `Weight assigned to the validator's own or affiliated hotkey (${entry.hotkey}).`);
+      break;
+    }
+  }
+
+  // --- Weight-copying ------------------------------------------------------
+  const copyThreshold = policy.copySimilarityThreshold ?? 0.98;
+  if (Array.isArray(context.peerWeights)) {
+    let best = 0, bestPeer = null;
+    for (const peer of context.peerWeights) {
+      if (!isObject(peer)) continue;
+      if (peer.validatorHotkey && peer.validatorHotkey === validatorHotkey) continue;
+      const peerNorm = normalizeWeights(peer.weights);
+      if (!peerNorm) continue;
+      const sim = cosine(proposed.shares, peerNorm.shares);
+      if (sim > best) { best = sim; bestPeer = peer.validatorHotkey ?? null; }
+    }
+    if (best > 0) {
+      metrics.maxPeerSimilarity = round(best);
+      if (best >= copyThreshold) {
+        findings.human("WEIGHT_COPY_SUSPECT",
+          `Proposed weights are near-identical to another validator${bestPeer ? ` (${bestPeer})` : ""} (cosine ${best.toFixed(4)} >= ${copyThreshold}). A human must confirm this is independent scoring, not weight-copying.`);
+      }
+    }
+  }
+
+  // --- Sudden shift vs previous snapshot -----------------------------------
+  const shiftThreshold = policy.suddenShiftThreshold ?? 0.5;
+  const previous = normalizeWeights(context.previousWeights);
+  if (previous) {
+    const delta = l1Delta(proposed.shares, previous.shares);
+    metrics.shiftL1 = round(delta);
+    if (delta >= shiftThreshold) {
+      findings.human("SUDDEN_SHIFT",
+        `Weight distribution shifted abruptly vs the previous snapshot (L1 delta ${delta.toFixed(3)} >= ${shiftThreshold}).`);
+    }
+  }
+
+  // --- New miner, large share ----------------------------------------------
+  const newMinerShare = policy.newMinerLargeShare ?? 0.25;
+  const newMinerMaxAge = policy.newMinerMaxAgeDays ?? 7;
+  const history = isObject(context.minerHistory) ? context.minerHistory : {};
+  let newMinerBlock = false;
+  for (const [key, share] of proposed.shares) {
+    if (share < newMinerShare) continue;
+    const h = history[key];
+    const isNew = !h || h.hasHistory === false
+      || (typeof h.ageDays === "number" && h.ageDays <= newMinerMaxAge);
+    if (isNew) {
+      newMinerBlock = true;
+      findings.block("NEW_MINER_LARGE_SHARE",
+        `Recipient ${key} has no established history but receives ${(share * 100).toFixed(1)}% of total weight.`);
+    }
+  }
+
+  // --- Provenance ------------------------------------------------------------
+  const source = typeof intent.source === "string" ? intent.source.toLowerCase() : null;
+  if (source && EXTERNAL_SOURCES.has(source)) {
+    // An externally-sourced set_weights request is exactly the SN44 attack
+    // shape. Combined with any other signal it blocks; alone it needs a human.
+    if (newMinerBlock || maxShare >= maxConcentration
+        || findings.items.some((i) => i.code === "SUDDEN_SHIFT")) {
+      findings.block("EXTERNAL_PROVENANCE",
+        `Intent source is external ("${source}") and coincides with other risk signals. The party being scored must not dictate validator weights.`);
+    } else {
+      findings.human("EXTERNAL_PROVENANCE",
+        `Intent source is external ("${source}"); a human must confirm the validator operator authored this intent.`);
+    }
+  }
+
+  // --- Nonce replay / expiry -------------------------------------------------
+  if (intent.nonce !== undefined && Array.isArray(context.seenNonces)
+      && context.seenNonces.map(String).includes(String(intent.nonce))) {
+    findings.block("NONCE_REPLAY", `Nonce ${String(intent.nonce)} was already seen.`);
+  }
+  if (intent.expiresAt !== undefined) {
+    const expires = typeof intent.expiresAt === "number"
+      ? intent.expiresAt : Date.parse(intent.expiresAt);
+    const now = typeof context.now === "number" ? context.now : Date.now();
+    if (Number.isFinite(expires) && expires < now) {
+      findings.block("INTENT_EXPIRED", "Intent expiry is in the past.");
+    }
+  }
+
+  return await receipt(intent, findings, metrics);
+}
+
+async function receipt(intent, findings, metrics) {
+  return {
+    verdict: findings.verdict(),
+    intentHash: intent ? await hashIntent(intent) : null,
+    reasons: findings.items,
+    metrics,
+    readOnly: true,
+    signed: false,
+    broadcast: false,
+  };
+}
+
+/* ===== Sample scenarios (verbatim from examples/*.json) ===== */
+const SCENARIOS = [
+  {
+    "title": "1 \u00b7 Normal weights",
+    "blurb": "Spread across established miners, small change from the previous snapshot.",
+    "file": "01-normal-allow.json",
+    "input": {
+      "policy": {
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "affiliatedHotkeys": [
+          "5AffiliatedHotkeySample111111111111111111111111"
+        ],
+        "maxConcentration": 0.9,
+        "copySimilarityThreshold": 0.98,
+        "suddenShiftThreshold": 0.5,
+        "newMinerLargeShare": 0.25,
+        "newMinerMaxAgeDays": 7
+      },
+      "intent": {
+        "action": "set_weights",
+        "netuid": 44,
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.3
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.25
+          },
+          {
+            "uid": 3,
+            "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 4,
+            "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+            "weight": 0.15
+          },
+          {
+            "uid": 5,
+            "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+            "weight": 0.1
+          }
+        ],
+        "source": "owner",
+        "nonce": "n-101"
+      },
+      "context": {
+        "previousWeights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.28
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.27
+          },
+          {
+            "uid": 3,
+            "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 4,
+            "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+            "weight": 0.15
+          },
+          {
+            "uid": 5,
+            "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+            "weight": 0.1
+          }
+        ],
+        "peerWeights": [
+          {
+            "validatorHotkey": "5PeerValidatorSample111111111111111111111111",
+            "weights": [
+              {
+                "uid": 1,
+                "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+                "weight": 0.1
+              },
+              {
+                "uid": 2,
+                "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+                "weight": 0.15
+              },
+              {
+                "uid": 3,
+                "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+                "weight": 0.25
+              },
+              {
+                "uid": 4,
+                "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+                "weight": 0.25
+              },
+              {
+                "uid": 5,
+                "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+                "weight": 0.25
+              }
+            ]
+          }
+        ],
+        "minerHistory": {
+          "5Miner1HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner2HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner3HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner4HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner5HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          }
+        },
+        "seenNonces": []
+      }
+    }
+  },
+  {
+    "title": "2 \u00b7 Weight-copying",
+    "blurb": "Proposed vector is near-identical to another validator's weights.",
+    "file": "02-weight-copy-require-human.json",
+    "input": {
+      "policy": {
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "affiliatedHotkeys": [
+          "5AffiliatedHotkeySample111111111111111111111111"
+        ],
+        "maxConcentration": 0.9,
+        "copySimilarityThreshold": 0.98,
+        "suddenShiftThreshold": 0.5,
+        "newMinerLargeShare": 0.25,
+        "newMinerMaxAgeDays": 7
+      },
+      "intent": {
+        "action": "set_weights",
+        "netuid": 44,
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.3
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.25
+          },
+          {
+            "uid": 3,
+            "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 4,
+            "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+            "weight": 0.15
+          },
+          {
+            "uid": 5,
+            "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+            "weight": 0.1
+          }
+        ],
+        "source": "owner",
+        "nonce": "n-102"
+      },
+      "context": {
+        "previousWeights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.28
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.27
+          },
+          {
+            "uid": 3,
+            "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 4,
+            "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+            "weight": 0.15
+          },
+          {
+            "uid": 5,
+            "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+            "weight": 0.1
+          }
+        ],
+        "peerWeights": [
+          {
+            "validatorHotkey": "5PeerValidatorSample111111111111111111111111",
+            "weights": [
+              {
+                "uid": 1,
+                "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+                "weight": 0.3
+              },
+              {
+                "uid": 2,
+                "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+                "weight": 0.25
+              },
+              {
+                "uid": 3,
+                "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+                "weight": 0.2
+              },
+              {
+                "uid": 4,
+                "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+                "weight": 0.15
+              },
+              {
+                "uid": 5,
+                "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+                "weight": 0.1
+              }
+            ]
+          }
+        ],
+        "minerHistory": {
+          "5Miner1HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner2HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner3HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner4HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner5HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          }
+        },
+        "seenNonces": []
+      }
+    }
+  },
+  {
+    "title": "3 \u00b7 Extreme concentration",
+    "blurb": "One miner receives 95% of total weight.",
+    "file": "03-concentration-block.json",
+    "input": {
+      "policy": {
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "affiliatedHotkeys": [
+          "5AffiliatedHotkeySample111111111111111111111111"
+        ],
+        "maxConcentration": 0.9,
+        "copySimilarityThreshold": 0.98,
+        "suddenShiftThreshold": 0.5,
+        "newMinerLargeShare": 0.25,
+        "newMinerMaxAgeDays": 7
+      },
+      "intent": {
+        "action": "set_weights",
+        "netuid": 44,
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.95
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.05
+          }
+        ],
+        "source": "owner",
+        "nonce": "n-103"
+      },
+      "context": {
+        "previousWeights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.94
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.06
+          }
+        ],
+        "minerHistory": {
+          "5Miner1HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner2HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          }
+        },
+        "seenNonces": []
+      }
+    }
+  },
+  {
+    "title": "4 \u00b7 Self-weighting",
+    "blurb": "Weight assigned to the validator's own hotkey.",
+    "file": "04-self-weight-block.json",
+    "input": {
+      "policy": {
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "affiliatedHotkeys": [
+          "5AffiliatedHotkeySample111111111111111111111111"
+        ],
+        "maxConcentration": 0.9,
+        "copySimilarityThreshold": 0.98,
+        "suddenShiftThreshold": 0.5,
+        "newMinerLargeShare": 0.25,
+        "newMinerMaxAgeDays": 7
+      },
+      "intent": {
+        "action": "set_weights",
+        "netuid": 44,
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weights": [
+          {
+            "uid": 0,
+            "hotkey": "5ValidatorHotkeySample1111111111111111111111111",
+            "weight": 0.3
+          },
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.4
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.3
+          }
+        ],
+        "source": "owner",
+        "nonce": "n-104"
+      },
+      "context": {
+        "previousWeights": [
+          {
+            "uid": 0,
+            "hotkey": "5ValidatorHotkeySample1111111111111111111111111",
+            "weight": 0.3
+          },
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.4
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.3
+          }
+        ],
+        "minerHistory": {
+          "5ValidatorHotkeySample1111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner1HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner2HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          }
+        },
+        "seenNonces": []
+      }
+    }
+  },
+  {
+    "title": "5 \u00b7 SN44-style attack",
+    "blurb": "Sudden shift to a brand-new miner, requested from an external source.",
+    "file": "05-sn44-sudden-new-miner-block.json",
+    "input": {
+      "policy": {
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "affiliatedHotkeys": [
+          "5AffiliatedHotkeySample111111111111111111111111"
+        ],
+        "maxConcentration": 0.9,
+        "copySimilarityThreshold": 0.98,
+        "suddenShiftThreshold": 0.5,
+        "newMinerLargeShare": 0.25,
+        "newMinerMaxAgeDays": 7
+      },
+      "intent": {
+        "action": "set_weights",
+        "netuid": 44,
+        "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weights": [
+          {
+            "uid": 9,
+            "hotkey": "5NewMinerHotkeySample11111111111111111111111111",
+            "weight": 0.6
+          },
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          }
+        ],
+        "source": "external",
+        "nonce": "n-105"
+      },
+      "context": {
+        "previousWeights": [
+          {
+            "uid": 1,
+            "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+            "weight": 0.28
+          },
+          {
+            "uid": 2,
+            "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+            "weight": 0.27
+          },
+          {
+            "uid": 3,
+            "hotkey": "5Miner3HotkeySample111111111111111111111111111",
+            "weight": 0.2
+          },
+          {
+            "uid": 4,
+            "hotkey": "5Miner4HotkeySample111111111111111111111111111",
+            "weight": 0.15
+          },
+          {
+            "uid": 5,
+            "hotkey": "5Miner5HotkeySample111111111111111111111111111",
+            "weight": 0.1
+          }
+        ],
+        "minerHistory": {
+          "5Miner1HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner2HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner3HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner4HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5Miner5HotkeySample111111111111111111111111111": {
+            "ageDays": 120,
+            "hasHistory": true
+          },
+          "5NewMinerHotkeySample11111111111111111111111111": {
+            "ageDays": 1,
+            "hasHistory": false
+          }
+        },
+        "seenNonces": []
+      }
+    }
+  }
+];
+
+/* ===== UI ===== */
+function verdictClass(verdict) {
+  return verdict === "ALLOW" ? "allow" : verdict === "REQUIRE_HUMAN" ? "human" : "block";
+}
+
+function render(name, receipt) {
+  document.getElementById("scenario-name").textContent = name;
+  const v = document.getElementById("verdict");
+  v.textContent = receipt.verdict;
+  v.className = verdictClass(receipt.verdict);
+  const list = document.getElementById("reasons");
+  list.innerHTML = "";
+  if (receipt.reasons.length === 0) {
+    const li = document.createElement("li");
+    li.textContent = "No risk signals. This intent matches policy.";
+    list.appendChild(li);
+  }
+  for (const r of receipt.reasons) {
+    const li = document.createElement("li");
+    const sev = document.createElement("span");
+    sev.className = "sev-" + r.severity;
+    sev.textContent = r.severity.toUpperCase() + " ";
+    const code = document.createElement("code");
+    code.textContent = r.code;
+    li.append(sev, code, document.createTextNode(" — " + r.message));
+    list.appendChild(li);
+  }
+  const metrics = document.getElementById("metrics");
+  const rows = Object.entries(receipt.metrics)
+    .map(([k, val]) => "<tr><th>" + k + "</th><td>" + String(val) + "</td></tr>").join("");
+  metrics.innerHTML = rows ? "<table>" + rows + "</table>" : "";
+  document.getElementById("receipt").textContent = JSON.stringify(receipt, null, 2);
+}
+
+function showError(message) {
+  const box = document.getElementById("error");
+  box.textContent = message;
+  box.style.display = message ? "block" : "none";
+}
+
+async function runScenario(index, button) {
+  showError("");
+  document.querySelectorAll("button.scenario").forEach((b) => b.classList.remove("active"));
+  if (button) button.classList.add("active");
+  const scenario = SCENARIOS[index];
+  document.getElementById("custom-json").value = JSON.stringify(scenario.input, null, 2);
+  const receipt = await evaluateValidatorIntent(scenario.input);
+  render(scenario.title + " (" + scenario.file + ")", receipt);
+}
+
+if (typeof document !== "undefined") {
+  const holder = document.getElementById("scenario-buttons");
+  SCENARIOS.forEach((scenario, i) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "scenario";
+    const strong = document.createElement("strong");
+    strong.textContent = scenario.title;
+    const span = document.createElement("span");
+    span.textContent = scenario.blurb;
+    button.append(strong, span);
+    button.addEventListener("click", () => runScenario(i, button));
+    holder.appendChild(button);
+  });
+
+  document.getElementById("evaluate-custom").addEventListener("click", async () => {
+    showError("");
+    let input;
+    try {
+      input = JSON.parse(document.getElementById("custom-json").value);
+    } catch (err) {
+      showError("Invalid JSON: " + err.message + ". Fix the document and evaluate again.");
+      return;
+    }
+    try {
+      const receipt = await evaluateValidatorIntent(input);
+      document.querySelectorAll("button.scenario").forEach((b) => b.classList.remove("active"));
+      render("Custom intent", receipt);
+    } catch (err) {
+      showError("Evaluation failed: " + err.message);
+    }
+  });
+
+  runScenario(0, holder.querySelector("button.scenario"));
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { evaluateValidatorIntent, SCENARIOS };
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+{
+  "policy": {
+    "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+    "affiliatedHotkeys": [
+      "5AffiliatedHotkeySample111111111111111111111111"
+    ],
+    "maxConcentration": 0.9,
+    "copySimilarityThreshold": 0.98,
+    "suddenShiftThreshold": 0.5,
+    "newMinerLargeShare": 0.25,
+    "newMinerMaxAgeDays": 7
+  },
+  "intent": {
+    "action": "set_weights",
+    "netuid": 44,
+    "validatorHotkey": "5ValidatorHotkeySample1111111111111111111111111",
+    "weights": [
+      {
+        "uid": 0,
+        "hotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weight": 0.3
+      },
+      {
+        "uid": 1,
+        "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+        "weight": 0.4
+      },
+      {
+        "uid": 2,
+        "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+        "weight": 0.3
+      }
+    ],
+    "source": "owner",
+    "nonce": "n-104"
+  },
+  "context": {
+    "previousWeights": [
+      {
+        "uid": 0,
+        "hotkey": "5ValidatorHotkeySample1111111111111111111111111",
+        "weight": 0.3
+      },
+      {
+        "uid": 1,
+        "hotkey": "5Miner1HotkeySample111111111111111111111111111",
+        "weight": 0.4
+      },
+      {
+        "uid": 2,
+        "hotkey": "5Miner2HotkeySample111111111111111111111111111",
+        "weight": 0.3
+      }
+    ],
+    "minerHistory": {
+      "5ValidatorHotkeySample1111111111111111111111111": {
+        "ageDays": 120,
+        "hasHistory": true
+      },
+      "5Miner1HotkeySample111111111111111111111111111": {
+        "ageDays": 120,
+        "hasHistory": true
+      },
+      "5Miner2HotkeySample111111111111111111111111111": {
+        "ageDays": 120,
+        "hasHistory": true
+      }
+    },
+    "seenNonces": []
+  }
+}
